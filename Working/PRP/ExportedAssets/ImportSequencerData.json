@@ -5,16 +5,16 @@
         "3/3": "The script must be used in Unreal Engine Editor with Python plugins : https://docs.unrealengine.com/en-US/Engine/Editor/ScriptingAndAutomation/Python"
     },
     "info": {
-        "date_time_str": "2026-09-15 23:02:18",
-        "timestamp": 1789509738,
-        "blender_file": "F:\\Unreal Projects\\DuckTalk-Jam\\Working\\PRP\\BobbleHead.blend",
+        "date_time_str": "2026-09-19 14:58:01",
+        "timestamp": 1789826281,
+        "blender_file": "F:\\Unreal Projects\\DuckTalk-Jam\\Working\\PRP\\SM_PRP_Trophy.blend",
         "addon_version": "Version 4.4.8",
         "addon_path": "C:\\Users\\Thomas Paul\\AppData\\Roaming\\Blender Foundation\\Blender\\5.2\\extensions\\user_default\\unrealengine_assets_exporter",
         "import_module_path": "C:\\Users\\Thomas Paul\\AppData\\Roaming\\Blender Foundation\\Blender\\5.2\\extensions\\user_default\\unrealengine_assets_exporter\\bfu_import_module"
     },
     "spawnable_camera": true,
     "sequencer_frame_start": 1,
-    "sequencer_frame_end": 90,
+    "sequencer_frame_end": 250,
     "sequencer_frame_rate_denominator": 1.0,
     "sequencer_frame_rate_numerator": 30,
     "pixel_aspect_x": 1.0,
@@ -27,7 +27,7 @@
     "marker_sections": [
         {
             "start_time": 1,
-            "end_time": 91,
+            "end_time": 251,
             "has_camera": false,
             "camera_name": ""
         }
