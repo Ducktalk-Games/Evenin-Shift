@@ -78,11 +78,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Progress")
 	EKioskPhase CurrentPhase = EKioskPhase::None;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	float FirstEncounterDelay = 5.0f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite)
-	float SubsequentEncounterDelay = 15.0f;
+	/** Seconds between one character leaving and the next one arriving. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0.0", Units = "s"))
+	float SubsequentEncounterDelay = 10.0f;
 
 	UFUNCTION(BlueprintPure)
 	bool IsGamePhase(EKioskPhase Phase) const;

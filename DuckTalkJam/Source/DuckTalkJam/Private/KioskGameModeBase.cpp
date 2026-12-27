@@ -29,8 +29,14 @@ void AKioskGameModeBase::BeginPlay()
 
 void AKioskGameModeBase::StartRound()
 {
+	// Entering the Playing phase calls StartRound, so starting it here as well would run the round start twice.
+	if (!IsGamePhase(EKioskPhase::Playing))
+	{
+		SetKioskPhase(EKioskPhase::Playing);
+		return;
+	}
+
 	Mistakes = 0;
-	SetKioskPhase(EKioskPhase::Playing);
 	PayDocks.Empty();
 	OnStartRound.Broadcast();
 
@@ -53,12 +59,6 @@ void AKioskGameModeBase::EndRound()
 	++KioskState->Day;
 
 	OnEndRound.Broadcast();
-
-	if (!EncountersPerDay.Contains(KioskState->Day))
-	{
-		EndGame();
-		return;
-	}
 }
 
 void AKioskGameModeBase::EndGame()
@@ -136,11 +136,38 @@ void AKioskGameModeBase::SetKioskPhase(EKioskPhase NewPhase)
 		default: break;
 	}
 
+	// The work above can move the game on to another phase, which has then already been announced.
+	if (CurrentPhase != NewPhase) return;
+
 	OnPhaseChanged.Broadcast(NewPhase);
+
+	// After the last day, roll the credits once every listener has heard EndOfDay.
+	if (NewPhase == EKioskPhase::EndOfDay && IsGamePhase(EKioskPhase::EndOfDay) && KioskState && !EncountersPerDay.Contains(KioskState->Day))
+	{
+		EndGame();
+	}
+}
+
+// Names the first piece of data an encounter needs but doesn't have, or returns nullptr if it's complete.
+static const TCHAR* GetMissingEncounterData(const FKioskCharacterEntry& Entry)
+{
+	if (!Entry.CharacterClass) return TEXT("character class");
+	if (!Entry.CharacterConversationTable) return TEXT("conversation table");
+	if (Entry.Traits.IsEmpty()) return TEXT("traits");
+	if (!Entry.CurrentCharacterTexture) return TEXT("character texture");
+	return nullptr;
 }
 
 void AKioskGameModeBase::OrchestrateEncounter(bool& bEncountersLeft)
 {
+	bEncountersLeft = false;
+
+	if (!KioskState)
+	{
+		UE_LOG(LogKiosk, Error, TEXT("OrchestrateEncounter aborted: KioskState is null. Check that the game instance class derives from UKioskState."));
+		return;
+	}
+
 	UE_LOG(LogKiosk, Log, TEXT("=== OrchestrateEncounter START ==="));
 	UE_LOG(LogKiosk, Log,
 		TEXT("Day: %d | CurrentEncounterIndex: %d | EncounterInProgress: %s"),
@@ -149,31 +176,45 @@ void AKioskGameModeBase::OrchestrateEncounter(bool& bEncountersLeft)
 		b_EncounterInProgress ? TEXT("true") : TEXT("false")
 	);
 
-	bEncountersLeft = false;
-
 	if (!IsGamePhase(EKioskPhase::Playing)) return;
-	if (!KioskState) return;
 	if (b_EncounterInProgress || EncountersPerDay.IsEmpty()) return;
 
-	UE_LOG(LogKiosk, Log,
-		TEXT("Looking for encounter configuration for Day %d."),
-		KioskState->Day
-	);
+	UE_LOG(LogKiosk, Log, TEXT("Looking for encounter configuration for Day %d."), KioskState->Day);
 
 	const FDayEncounterConfig* DayConfig = EncountersPerDay.Find(KioskState->Day);
 	if (!DayConfig)
 	{
-		UE_LOG(LogKiosk, Warning,
-			TEXT("OrchestrateEncounter aborted: No DayConfig found for Day %d."),
-			KioskState->Day
-		);
-
+		UE_LOG(LogKiosk, Warning, TEXT("OrchestrateEncounter aborted: No DayConfig found for Day %d."), KioskState->Day);
 		UE_LOG(LogKiosk, Log, TEXT("Broadcasting OnNoEncounters."));
 		OnNoEncounters.Broadcast();
 		return;
 	}
 
-	if (!DayConfig->CharacterOrder.IsValidIndex(CurrentEncounterIndex))
+	// Skip characters that can't be used, so one bad entry doesn't leave the day stuck.
+	AKioskCharacter* InWorldCharacter = nullptr;
+	while (DayConfig->CharacterOrder.IsValidIndex(CurrentEncounterIndex))
+	{
+		const FKioskCharacterEntry& Entry = DayConfig->CharacterOrder[CurrentEncounterIndex];
+		const TCHAR* MissingData = GetMissingEncounterData(Entry);
+		if (!MissingData)
+		{
+			InWorldCharacter = Cast<AKioskCharacter>(UGameplayStatics::GetActorOfClass(GetWorld(), Entry.CharacterClass));
+			if (InWorldCharacter) break;
+			MissingData = TEXT("character actor in the level");
+		}
+
+		UE_LOG(LogKiosk, Error,
+			TEXT("Skipping encounter %d ('%s') on Day %d: missing %s."),
+			CurrentEncounterIndex,
+			*Entry.Name.ToString(),
+			KioskState->Day,
+			MissingData
+		);
+
+		++CurrentEncounterIndex;
+	}
+
+	if (!InWorldCharacter)
 	{
 		UE_LOG(LogKiosk, Warning,
 			TEXT("OrchestrateEncounter aborted: Invalid encounter index %d. CharacterOrder.Num(): %d"),
@@ -186,26 +227,9 @@ void AKioskGameModeBase::OrchestrateEncounter(bool& bEncountersLeft)
 		return;
 	}
 
-	const auto& EncounterData = DayConfig->CharacterOrder[CurrentEncounterIndex];
+	const FKioskCharacterEntry& EncounterData = DayConfig->CharacterOrder[CurrentEncounterIndex];
 
-	TSubclassOf<AKioskCharacter> CharacterClass = EncounterData.CharacterClass;
-	if (!CharacterClass) return;
-
-	UDataTable* CharacterDialogueTable = EncounterData.CharacterConversationTable;
-	if (!CharacterDialogueTable) return;
-
-	const FGameplayTagContainer CharacterTraits = EncounterData.Traits;
-	if (CharacterTraits.IsEmpty()) return;
-
-	UTexture2D* CharacterTexture = EncounterData.CurrentCharacterTexture;
-	if (!CharacterTexture) return;
-
-	const ECharacterSex CharacterSex = EncounterData.Sex;
-
-	AKioskCharacter* InWorldCharacter = Cast<AKioskCharacter>(UGameplayStatics::GetActorOfClass(GetWorld(), CharacterClass));
-	if (!InWorldCharacter) return;
-
-	CurrentEncounter = CharacterClass;
+	CurrentEncounter = EncounterData.CharacterClass;
 	CurrentEncounterCharacter = InWorldCharacter;
 	CurrentCharacterEntry = EncounterData;
 
@@ -386,7 +410,6 @@ void AKioskGameModeBase::OnGameplayEventCompleted(AKioskGameplayEvent* Event)
 	if (!IsValid(Event) || ActiveEvents.Remove(Event) == 0) return;
 
 	b_EventHappening = false;
-
 	Event->OnCompleted.RemoveAll(this);
 	Event->Destroy();
 
@@ -399,10 +422,7 @@ void AKioskGameModeBase::OnGameplayEventCompleted(AKioskGameplayEvent* Event)
 		return;
 	}
 
-	if (!IsGamePhase(EKioskPhase::Playing) || !IsGamePhase(EKioskPhase::Setup))
-	{
-		return;
-	}
+	if (!IsGamePhase(EKioskPhase::Playing) && !IsGamePhase(EKioskPhase::Setup)) return;
 
 	const float GracePeriod = FMath::FRandRange(15.0f, 20.0f);
 	UE_LOG(LogKiosk, Warning, TEXT("Event completed. Next event roll in %.2f seconds."), GracePeriod);
@@ -464,11 +484,9 @@ void AKioskGameModeBase::TurnAwayCharacter(AKioskCharacter* Character)
 		case ERuleEvaluation::Forbidden:
 			RewardPlayer(Character, CurrentCharacterEntry.Traits, KioskState->Day); // correctly kept out
 			break;
-
 		case ERuleEvaluation::RequiredToEnter:
 			PenalizePlayer(Character, CurrentCharacterEntry.Traits, KioskState->Day); // should have been let in
 			break;
-
 		case ERuleEvaluation::NoApplicableRule:
 			// n/a
 			break;
@@ -476,14 +494,12 @@ void AKioskGameModeBase::TurnAwayCharacter(AKioskCharacter* Character)
 
 	CurrentEncounter = nullptr;
 	b_EncounterInProgress = false;
-
 	++CurrentEncounterIndex;
 }
 
 void AKioskGameModeBase::HandleDialogueEnded(bool bWasPhoneDialogue)
 {
 	if (bWasPhoneDialogue) return;
-	
 	b_DialogueFinished = true;
 	TryAdvanceEncounter();
 }
@@ -513,11 +529,12 @@ void AKioskGameModeBase::TryAdvanceEncounter()
 	}
 
 	// There is another encounter, so wait before starting it.
+	// A timer set to zero never fires, so keep the delay just above it.
 	GetWorldTimerManager().SetTimer(
 		TimerBetweenEncounters,
 		this,
 		&AKioskGameModeBase::AdvanceEncounter,
-		10.0f,
+		FMath::Max(SubsequentEncounterDelay, UE_KINDA_SMALL_NUMBER),
 		false
 	);
 }
@@ -531,7 +548,6 @@ void AKioskGameModeBase::AdvanceEncounter()
 ERuleEvaluation AKioskGameModeBase::EvaluateCharacterRules() const
 {
 	bool bRequiredToEnter = false;
-
 	UE_LOG(LogKiosk, Verbose, TEXT("Evaluating %d applied kiosk rules."), AppliedRules.Num());
 
 	for (UKioskRule* Rule : AppliedRules)
@@ -543,60 +559,53 @@ ERuleEvaluation AKioskGameModeBase::EvaluateCharacterRules() const
 		}
 
 		const bool bMatchesRule = Rule->IsViolatedBy(CurrentCharacterEntry.Traits);
-
 		UE_LOG(
 			LogKiosk,
-			Error,
+			Log,
 			TEXT("Rule '%s' | Type: %d | Violated: %s"),
 			*GetNameSafe(Rule),
 			static_cast<int32>(Rule->RuleType),
 			bMatchesRule ? TEXT("true") : TEXT("false")
 		);
 
-		if (!bMatchesRule)
-		{
-			continue;
-		}
-
+		if (!bMatchesRule) continue;
 		switch (Rule->RuleType)
 		{
-		case EKioskRuleType::Forbiden:
-		{
-			UE_LOG(
-				LogKiosk,
-				Log,
-				TEXT("Character evaluation result: Forbidden. Triggered by rule '%s'."),
-				*GetNameSafe(Rule)
-			);
+			case EKioskRuleType::Forbiden:
+			{
+				UE_LOG(
+					LogKiosk,
+					Log,
+					TEXT("Character evaluation result: Forbidden. Triggered by rule '%s'."),
+					*GetNameSafe(Rule)
+				);
 
-			return ERuleEvaluation::Forbidden;
-		}
+				return ERuleEvaluation::Forbidden;
+			}
+			case EKioskRuleType::RequiredEntry:
+			{
+				UE_LOG(
+					LogKiosk,
+					Log,
+					TEXT("Rule '%s' requires entry."),
+					*GetNameSafe(Rule)
+				);
 
-		case EKioskRuleType::RequiredEntry:
-		{
-			UE_LOG(
-				LogKiosk,
-				Log,
-				TEXT("Rule '%s' requires entry."),
-				*GetNameSafe(Rule)
-			);
+				bRequiredToEnter = true;
+				break;
+			}
+			default:
+			{
+				UE_LOG(
+					LogKiosk,
+					Warning,
+					TEXT("Rule '%s' has an unhandled RuleType: %d."),
+					*GetNameSafe(Rule),
+					static_cast<int32>(Rule->RuleType)
+				);
 
-			bRequiredToEnter = true;
-			break;
-		}
-
-		default:
-		{
-			UE_LOG(
-				LogKiosk,
-				Warning,
-				TEXT("Rule '%s' has an unhandled RuleType: %d."),
-				*GetNameSafe(Rule),
-				static_cast<int32>(Rule->RuleType)
-			);
-
-			break;
-		}
+				break;
+			}
 		}
 	}
 
@@ -626,33 +635,22 @@ void AKioskGameModeBase::RewardPlayer(AKioskCharacter* Character, FGameplayTagCo
 
 void AKioskGameModeBase::AddPayDock(FName DockName, float Amount)
 {
-	if (!PayDocks.Contains(DockName))
-	{
-		PayDocks.Add(DockName, Amount);
-	}
+	if (PayDocks.Contains(DockName)) return;
+	PayDocks.Add(DockName, Amount);
 }
 
 bool AKioskGameModeBase::HasEncountersLeft() const
 {
-	if (!KioskState || EncountersPerDay.IsEmpty())
-	{
-		return false;
-	}
+	if (!KioskState || EncountersPerDay.IsEmpty()) return false;
 
 	if (const FDayEncounterConfig* DayConfig = EncountersPerDay.Find(KioskState->Day))
 	{
-		if (DayConfig->CharacterOrder.IsValidIndex(CurrentEncounterIndex + 1))
-		{
-			return true;
-		}
+		if (DayConfig->CharacterOrder.IsValidIndex(CurrentEncounterIndex + 1)) return true;
 	}
 
 	for (const auto& Pair : EncountersPerDay)
 	{
-		if (Pair.Key > KioskState->Day && !Pair.Value.CharacterOrder.IsEmpty())
-		{
-			return true;
-		}
+		if (Pair.Key > KioskState->Day && !Pair.Value.CharacterOrder.IsEmpty()) return true;
 	}
 
 	return false;
